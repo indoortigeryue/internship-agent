@@ -174,12 +174,85 @@ def section(title):
 
 # ---------------------------------------------------------------- API key
 
+CREDENTIALS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+BACKEND = None  # "subscription" or "api", chosen the first time an AI feature is used
+
+
 def load_env():
     if ENV.exists():
         for line in ENV.read_text(encoding="utf-8").splitlines():
             k, _, v = line.partition("=")
-            if k.strip() == "ANTHROPIC_API_KEY" and v.strip() and not os.environ.get(k.strip()):
-                os.environ["ANTHROPIC_API_KEY"] = v.strip()
+            if k.strip() in CREDENTIALS and v.strip() and not os.environ.get(k.strip()):
+                os.environ[k.strip()] = v.strip()
+
+
+def save_env(key, value):
+    """Set one line of .env (gitignored, mode 600), keeping every other line."""
+    lines = [l for l in (ENV.read_text(encoding="utf-8").splitlines() if ENV.exists() else [])
+             if not l.startswith(f"{key}=")]
+    ENV.write_text("\n".join(lines + [f"{key}={value}"]) + "\n", encoding="utf-8")
+    ENV.chmod(0o600)
+    os.environ[key] = value
+    print(f"  ✓ saved to {ENV.name} (gitignored, readable only by you)")
+
+
+def claude_cli():
+    sys.path.insert(0, str(ROOT / "screener"))
+    try:
+        import llm
+        return llm.claude_cli()
+    except Exception:
+        return None
+
+
+def ai_ready():
+    """True once Claude is reachable the way the user chose (asked once per setup run)."""
+    global BACKEND
+    if BACKEND is None:
+        BACKEND = "api"
+        if claude_cli():
+            BACKEND = ask_choice("How should the AI features reach Claude?", {
+                "subscription": "My Claude Pro/Max subscription, via Claude Code (no per-use cost)",
+                "api": "An Anthropic API key (pay per use, about $6/month for daily screening)",
+            }, "subscription")
+    return get_oauth_token() if BACKEND == "subscription" else get_api_key()
+
+
+def test_oauth_token():
+    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    r = subprocess.run([claude_cli(), "-p", "Reply with OK", "--model", "claude-haiku-5-5", "--tools", "",
+                        "--no-session-persistence", "--output-format", "json"],
+                       capture_output=True, text=True, env=env, timeout=120)
+    try:
+        d = json.loads(r.stdout)
+        return not d.get("is_error"), str(d.get("result", ""))[:160]
+    except ValueError:
+        return False, (r.stderr or r.stdout)[:160]
+
+
+def get_oauth_token():
+    """Make sure CLAUDE_CODE_OAUTH_TOKEN works, asking for it if needed."""
+    load_env()
+    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        ok, msg = test_oauth_token()
+        if ok:
+            return True
+        print(f"  the saved subscription token didn't work ({msg})")
+    print(f"  In another terminal run:\n\n      {claude_cli()} setup-token\n\n"
+          "  log in with your Claude account, and paste the token it prints here. Input is hidden.")
+    for _ in range(3):
+        # the token is long enough to wrap in a terminal; copying it can pick up spaces or quotes
+        token = re.sub(r"[\s'\"]", "", getpass.getpass("  Token (Enter to skip): "))
+        if not token:
+            return False
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = token
+        ok, msg = test_oauth_token()
+        if ok:
+            save_env("CLAUDE_CODE_OAUTH_TOKEN", token)
+            return True
+        print(f"  that token didn't work ({msg}); try again")
+    os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    return False
 
 
 def get_api_key():
@@ -189,9 +262,7 @@ def get_api_key():
     if os.environ.get("ANTHROPIC_API_KEY"):
         if not ENV.exists() and ask_yes("  Found ANTHROPIC_API_KEY in your environment. Save it to .env so\n"
                                         "  scheduled runs (cron etc.) can use it too?", True):
-            ENV.write_text(f"ANTHROPIC_API_KEY={os.environ['ANTHROPIC_API_KEY']}\n", encoding="utf-8")
-            ENV.chmod(0o600)
-            print(f"  ✓ saved to {ENV.name} (gitignored, readable only by you)")
+            save_env("ANTHROPIC_API_KEY", os.environ["ANTHROPIC_API_KEY"])
         return True
     try:
         import anthropic
@@ -212,10 +283,7 @@ def get_api_key():
             continue
         except anthropic.APIError as e:
             print(f"  couldn't verify the key ({type(e).__name__}); saving it anyway")
-        ENV.write_text(f"ANTHROPIC_API_KEY={key}\n", encoding="utf-8")
-        ENV.chmod(0o600)
-        os.environ["ANTHROPIC_API_KEY"] = key
-        print(f"  ✓ key saved to {ENV.name} (gitignored, readable only by you)")
+        save_env("ANTHROPIC_API_KEY", key)
         return True
     return False
 
@@ -227,10 +295,11 @@ Eligibility screening reads each shortlisted JD and drops roles you can't take
 
   rules (free)      67% correct · wrongly dropped 7 of 25 eligible jobs · let 6 of 14 restricted through
   AI agents         97% correct · wrongly dropped 0 of 25               · let 1 of 14 restricted through
-                    ~$0.008 per JD checked (Claude Haiku, escalating to Opus only when unsure)
+                    Claude Haiku, escalating to Opus only when unsure
 
-Each JD is checked once and cached. At a typical ~45 new shortlisted postings a day that's about
-$0.40/day (~$11/month); the first run checks your whole backlog once (roughly $0.50-1)."""
+Cost: nothing extra on a Claude Pro/Max subscription (a small share of your plan's usage),
+or with an API key about $0.004 per JD checked, ~$0.20/day at typical volume. Each JD is
+checked once and cached."""
 
 
 # ---------------------------------------------------------------- resume
@@ -248,6 +317,20 @@ def resume_text(path):
         r = subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, text=True)
         return r.stdout or None
     return None
+
+
+def parse_resume_with_cli(path, schema, prompt):
+    """Resume fields via Claude Code on the subscription: it reads the file itself (PDF too)."""
+    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    r = subprocess.run([claude_cli(), "-p", f"Read the resume file {path.name}. {prompt}",
+                        "--model", "claude-opus-5-5", "--tools", "Read", "--allowedTools", "Read",
+                        "--no-session-persistence", "--output-format", "json",
+                        "--json-schema", json.dumps(schema.model_json_schema())],
+                       capture_output=True, text=True, env=env, cwd=path.parent, timeout=300)
+    d = json.loads(r.stdout)
+    if d.get("is_error") or not d.get("structured_output"):
+        raise RuntimeError(str(d.get("result"))[:200])
+    return schema.model_validate(d["structured_output"]).model_dump()
 
 
 def parse_resume_with_claude(path):
@@ -270,6 +353,15 @@ def parse_resume_with_claude(path):
         skills: list[str]
         role_families: list[Literal[tuple(FAMILIES)]]
 
+    families = "; ".join(f"{k} = {v['label']}" for k, v in FAMILIES.items())
+    prompt = ("Extract these fields from the resume. degree: the degree currently being "
+              "pursued (or most recent), e.g. 'MS in Computer Science, <University>'. graduation: its "
+              "expected graduation month as YYYY-MM, empty string if not stated. skills: programming "
+              "languages, frameworks, databases, and tools, as written. role_families: the 1-4 families "
+              f"the experience points to, from: {families}.")
+    if BACKEND == "subscription":
+        print("  reading resume with Claude…")
+        return parse_resume_with_cli(path, Resume, prompt)
     if path.suffix.lower() == ".pdf":
         doc = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
                                               "data": base64.standard_b64encode(path.read_bytes()).decode()}}
@@ -278,12 +370,6 @@ def parse_resume_with_claude(path):
         if not text:
             return None
         doc = {"type": "text", "text": f"<resume>\n{text}\n</resume>"}
-    families = "; ".join(f"{k} = {v['label']}" for k, v in FAMILIES.items())
-    prompt = ("Extract these fields from the resume above. degree: the degree currently being "
-              "pursued (or most recent), e.g. 'MS in Computer Science, <University>'. graduation: its "
-              "expected graduation month as YYYY-MM, empty string if not stated. skills: programming "
-              "languages, frameworks, databases, and tools, as written. role_families: the 1-4 families "
-              f"the experience points to, from: {families}.")
     print("  reading resume with Claude…")
     resp = anthropic.Anthropic().messages.parse(
         model="claude-opus-5-5", max_tokens=16000,
@@ -303,8 +389,8 @@ def read_resume():
     if not path.exists():
         print(f"  not found: {path}; skipping")
         return {}
-    print("  Claude can read it and pre-fill your answers (~$0.02). This sends the file to the Anthropic API.")
-    if ask_yes("  Use AI parsing?", True) and get_api_key():
+    print("  Claude can read it and pre-fill your answers. This sends the file to Anthropic.")
+    if ask_yes("  Use AI parsing?", True) and ai_ready():
         try:
             info = parse_resume_with_claude(path)
         except Exception as e:  # network / API errors shouldn't end setup
@@ -358,6 +444,7 @@ def build_profile(a):
     p["screening"]["candidate"] = candidate_phrase(a["auth"], a["degree_level"])
     p["screening"]["export_licenses_unlikely"] = a["export_unlikely"]
     p["screening"]["engine"] = a["engine"]
+    p["screening"]["backend"] = BACKEND or "api"
 
     ex = p["hard_exclude"]
     ex["markers"] = (["🛂"] if needs else []) + ([] if a["auth"] == "us_citizen" else ["🇺🇸"]) + ["🔒"]
@@ -473,7 +560,7 @@ def main():
     else:
         print("\n" + SCREENING_CHOICE)
         default_ai = (old or {}).get("screening", {}).get("engine", "cascade") == "cascade"
-        if ask_yes("Use AI screening?", default_ai) and get_api_key():
+        if ask_yes("Use AI screening?", default_ai) and ai_ready():
             a["engine"] = "cascade"
 
     section("3/3  Review")

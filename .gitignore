@@ -10,6 +10,7 @@ tracker/data/*
 tracker/reports/*
 !tracker/reports/.gitkeep
 tracker/dashboard.html
+tracker/exports/
 tracker/applications.xlsx
 tracker/profile.json
 tracker/manual_jobs.json

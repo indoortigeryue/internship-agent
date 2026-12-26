@@ -28,7 +28,7 @@ Requires Python 3.10+ and `curl`. Tested on macOS.
 git clone https://github.com/indoortigeryue/internship-agent.git && cd internship-agent
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python setup.py           # answer a few questions → tracker/profile.json
-bash tracker/run_daily.sh           # fetch, filter, screen → tracker/reports/<date>.md
+bash tracker/run_daily.sh           # fetch, filter, screen → report, dashboard, exports/jobs.json
 bash tracker/open_panel.sh          # dashboard at http://127.0.0.1:8765
 ```
 
@@ -42,7 +42,12 @@ Run `run_daily.sh` once a day, by hand or from cron. A full run takes about 5 mi
 2. **What you're looking for.** Role types, skills, locations in order of preference, which terms you can intern, the recruiting year, whether to hide defense contractors, and how old a posting can be.
 3. **Screening engine**, then a review before anything is written.
 
-Resume parsing and AI screening need an [Anthropic API key](https://console.anthropic.com). Setup asks for it only if you choose one of those features, verifies it, and saves it to `.env` with permissions only you can read. Without a key, you type your skills in and screening uses the free rule-based engine.
+Resume parsing and AI screening need access to Claude, in one of two ways. Setup asks only if you choose one of those features:
+
+- **A Claude Pro/Max subscription** (recommended, no per-use cost). Needs [Claude Code](https://docs.claude.com/en/docs/claude-code) installed; setup walks you through `claude setup-token`, which creates a long-lived token meant for unattended runs, and the agents call Claude through `claude -p`.
+- **An [Anthropic API key](https://console.anthropic.com)**, billed per token (about $0.20/day at typical volume).
+
+Either credential is verified with a test call and saved to `.env` with permissions only you can read. Without one, you type your skills in and screening uses the free rule-based engine.
 
 Your answers live in `tracker/profile.json`. Both it and `.env` are gitignored and never leave your machine. Re-run `setup.py` any time: your previous answers become the defaults. To edit by hand, every field is documented in [`tracker/profile.example.json`](tracker/profile.example.json).
 
@@ -63,9 +68,9 @@ Many restrictions only appear inside the job description ("we are unable to spon
 | | Accuracy | Eligible jobs wrongly hidden | Restricted jobs wrongly shown | Cost |
 |---|---|---|---|---|
 | Rules (keyword patterns) | 67% | 7 of 25 | 6 of 14 | free |
-| **AI agents** | **97%** | **0 of 25** | **1 of 14** | ~$0.008 per job, about $0.40/day |
+| **AI agents** | **97%** | **0 of 25** | **1 of 14** | free on a subscription; ~$0.004 per job on the API |
 
-Measured on 39 real postings labeled by hand; details in [docs/EVALUATION.md](docs/EVALUATION.md). Each job description is checked once and cached, so you only pay for new postings.
+Measured on 39 real postings labeled by hand; details in [docs/EVALUATION.md](docs/EVALUATION.md). Each job description is checked once and cached, so only new postings cost anything. If Claude is unreachable (usage limit, expired token, no credit), that run falls back to the rule engine and re-checks those jobs with the agents next time.
 
 How the AI engine works:
 
@@ -116,6 +121,15 @@ python3 tracker/remove_job.py "Walmart"          # or a URL; --list, --undo
 
 Some companies never appear in the public lists (Bloomberg, Jane Street, and Stripe had zero entries when tested). [`tracker/watchlist.json`](tracker/watchlist.json) queries those companies' own career sites directly and alerts you in the report the day they open internships. Add your own targets there.
 
+### Handing jobs to another agent
+
+The last step of every run writes the jobs still worth applying to, for an auto-apply agent or any other tool:
+
+- `tracker/exports/jobs.json`: one entry per open job, highest score first, with company, real title, apply URL, location, score, priority (`must_apply` / `worth_applying` / `other`), salary, whether the graduation window fits, eligibility (`verified`, or `unverified` when the posting couldn't be read), and flags.
+- `tracker/exports/jobs.md`: the same list as one compact table.
+
+Jobs you've applied to, skipped, or that verification dropped are never included. After an agent applies, mark the job (`python3 tracker/tracker.py --applied "Company"`, or keep the application spreadsheet up to date) so it isn't exported again.
+
 ## How it works
 
 - **Sources.** [SimplifyJobs](https://github.com/SimplifyJobs) and vanshb03's Summer internship lists, simplify.jobs' big-tech board (pay, H-1B sponsorship, and requirements for ~1,200 postings), LinkedIn's last 24 hours, and anything you add.
@@ -129,6 +143,7 @@ Some companies never appear in the public lists (Bloomberg, Jane Street, and Str
 setup.py                guided setup → tracker/profile.json
 tracker/
   run_daily.sh          the daily pipeline (the one entry point for a scheduler)
+  export_jobs.py        open jobs -> exports/jobs.json + jobs.md for other agents
   tracker.py            fetch, dedupe, filter, score, write the report
   linkedin.py           LinkedIn source
   watch.py              direct career-site probes (watchlist.json)

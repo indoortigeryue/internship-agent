@@ -23,6 +23,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -519,6 +520,9 @@ def agent_eligibility(text, company, title):
     if str(SCREENER) not in sys.path:
         sys.path.insert(0, str(SCREENER))
     import agents  # needs the anthropic SDK: run with the repo's .venv python
+    import llm
+    # "subscription" = Claude Code CLI on a Claude plan; "api" = pay-per-token API key
+    llm.BACKEND = _P.get("screening", {}).get("backend", "api")
     job = {"id": "", "company": company, "title": title, "role": title,
            "text": trim_jd(agents.dedupe(text), agents.RISK)}
     r = agents.cascade(job, agents.HAIKU, agents.OPUS)
@@ -623,24 +627,27 @@ def main(write, recheck, limit):
     print(f"To apply: {sum(1 for j in jobs if j['status'] == 'shown')}; "
           f"{len(todo)} of them need checking (the rest are cached)\n")
 
-    for i, j in enumerate(todo, 1):
-        res = check(j["url"], j.get("company", ""), stored.get(j["url"], ""))
-        res["checked"] = date.today().isoformat()
-        res["engine"] = "regex" if US_CITIZEN else res.get("engine", ENGINE)
-        res["company"], res["role"] = j["company"], j["role"]
-        cache[j["url"]] = res
-        icon = "✓" if res["verdict"] == "ok" else ("?" if res["verdict"] in
-               ("unknown", "blocked") else "✗")
-        line = f"  [{i}/{len(todo)}] {icon} {j['company']} — {j['role'][:40]}"
-        rt = res.get("real_title", "")
-        if rt and rt.lower() not in j["role"].lower():
-            line += f"\n        real title: {rt}"      # simplify normalizes titles
-        if res["verdict"] != "ok":
-            line += f"\n        {res['verdict']}: {res['note'][:150]}"
-        elif res.get("flag"):
-            line += f"\n        ⚑ {res['flag'].replace('soft_','')}: {res['flag_note'][:120]}"
-        print(line, flush=True)
-        CACHE.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
+    # Checks run in parallel: each waits on a page fetch and, on the subscription backend,
+    # a few seconds of CLI start-up. Results are still printed and saved in order.
+    with ThreadPoolExecutor(max_workers=4 if ENGINE == "cascade" else 1) as ex:
+        results = ex.map(lambda j: check(j["url"], j.get("company", ""), stored.get(j["url"], "")), todo)
+        for i, (j, res) in enumerate(zip(todo, results), 1):
+            res["checked"] = date.today().isoformat()
+            res["engine"] = "regex" if US_CITIZEN else res.get("engine", ENGINE)
+            res["company"], res["role"] = j["company"], j["role"]
+            cache[j["url"]] = res
+            icon = "✓" if res["verdict"] == "ok" else ("?" if res["verdict"] in
+                   ("unknown", "blocked") else "✗")
+            line = f"  [{i}/{len(todo)}] {icon} {j['company']} — {j['role'][:40]}"
+            rt = res.get("real_title", "")
+            if rt and rt.lower() not in j["role"].lower():
+                line += f"\n        real title: {rt}"      # simplify normalizes titles
+            if res["verdict"] != "ok":
+                line += f"\n        {res['verdict']}: {res['note'][:150]}"
+            elif res.get("flag"):
+                line += f"\n        ⚑ {res['flag'].replace('soft_','')}: {res['flag_note'][:120]}"
+            print(line, flush=True)
+            CACHE.write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
 
     bad = [(j, cache[j["url"]]) for j in jobs
            if j["status"] == "shown" and j["url"] in cache

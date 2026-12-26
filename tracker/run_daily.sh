@@ -57,26 +57,29 @@ step() {
 # LinkedIn postings from the last 24h. Must run before tracker.py: the
 # data/linkedin_jobs.json it writes is tracker's 6th source. A failure here
 # doesn't affect the other sources, so no exit.
-step "1/7 LinkedIn last 24h" python3 linkedin.py
+step "1/8 LinkedIn last 24h" python3 linkedin.py
 
 # Fetch + filter + score + write the daily report
-step "2/7 fetch & filter" python3 tracker.py || exit 1   # nothing after this makes sense without it
+step "2/8 fetch & filter" python3 tracker.py || exit 1   # nothing after this makes sense without it
 
 # Companies the 4 sources never list (Bloomberg etc.), queried on their own ATS.
 # Must run after tracker.py: alerts are inserted at the top of today's report.
-step "3/7 watchlist probes" python3 watch.py
+step "3/8 watchlist probes" python3 watch.py
 
 # Sync the application log (applied jobs) into seen.json
-step "4/7 sync applications" python3 import_applied.py --write
+step "4/8 sync applications" python3 import_applied.py --write
 
 # Fetch real JDs and check: dead link / no sponsorship / citizens only / role mismatch
-step "5/7 JD verification" "$VPY" verify.py --write --engine "$ENGINE"
+step "5/8 JD verification" "$VPY" verify.py --write --engine "$ENGINE"
 
 # Manually verified verdicts override the cache (must run after verify)
-step "6/7 manual overrides" python3 apply_manual.py
+step "6/8 manual overrides" python3 apply_manual.py
 
 # Build the clickable dashboard
-step "7/7 dashboard" python3 dashboard.py
+step "7/8 dashboard" python3 dashboard.py
+
+# Open jobs as exports/jobs.json (for an auto-apply agent) and exports/jobs.md
+step "8/8 export" python3 export_jobs.py
 
 echo
 echo "===== done $(date '+%H:%M:%S') ====="

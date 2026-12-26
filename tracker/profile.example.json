@@ -513,7 +513,9 @@
     "export_licenses_unlikely": true,
     "_export_note": "true when US export licenses are rarely granted for the candidate's nationality; then 'or be eligible to obtain an export license' does not soften an ITAR/EAR requirement.",
     "engine": "regex",
-    "_engine_note": "regex (free) or cascade (LLM agents; needs ANTHROPIC_API_KEY in .env). run_daily.sh reads this."
+    "_engine_note": "regex (free) or cascade (LLM agents; needs ANTHROPIC_API_KEY in .env). run_daily.sh reads this.",
+    "backend": "api",
+    "_backend_note": "How the agents reach Claude: 'subscription' = Claude Code CLI on a Claude Pro/Max plan (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`, no per-call cost); 'api' = Anthropic API key, billed per token."
   },
   "application_log": {
     "path": "applications.xlsx",
