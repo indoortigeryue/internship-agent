@@ -164,6 +164,9 @@ def applied_rows(path, sheet, track, today):
             "apply_url": url.group(0) if url else None,
             "notes": None if url else (notes or None),
             "track": track,
+            # full JD as pasted into the log: postings get taken down, and an interview
+            # invite can come months later
+            "jd": cell(r, ci, "jd") or None,
         })
     return out
 
@@ -186,7 +189,8 @@ def export_applied(profile):
             "by_track": {t: sum(r["track"] == t for r in rows) for t in dict.fromkeys(r["track"] for r in rows)},
             "by_status": {s: sum(r["status"] == s for r in rows) for s in ("applied", "oa", "interview")},
             "notes": "Converted from the application-log spreadsheet (read-only; the spreadsheet stays the "
-                     "source of truth). Newest first. Use it to avoid re-applying."}
+                     "source of truth). Newest first. Use it to avoid re-applying. `jd` keeps the full "
+                     "job description in case the posting is taken down."}
     OUT.mkdir(exist_ok=True)
     (OUT / "applied.json").write_text(json.dumps({**meta, "applications": rows}, ensure_ascii=False, indent=1),
                                       encoding="utf-8")
