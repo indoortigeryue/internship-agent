@@ -520,6 +520,7 @@
   "application_log": {
     "path": "applications.xlsx",
     "sheet": "Applied",
-    "_note": "optional .xlsx with columns Company Name / Title / Application Date; jobs you applied to get marked automatically. Path: absolute, ~/..., or relative to tracker/."
+    "_note": "optional .xlsx with columns Company Name / Title / Application Date; jobs you applied to get marked automatically. Path: absolute, ~/..., or relative to tracker/.",
+    "_export_note": "export_sheets (optional): [{\"sheet\": \"...\", \"track\": \"...\"}] to convert several sheets into exports/applied.json; default is just `sheet`."
   }
 }

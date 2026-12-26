@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Export the jobs still worth applying to, for another agent (e.g. an auto-apply tool)
-or a quick human scan.
+"""Export the jobs still worth applying to, plus everything already applied to, for
+another agent (e.g. an auto-apply tool) or a quick human scan.
 
-    python3 export_jobs.py          # -> exports/jobs.json and exports/jobs.md
+    python3 export_jobs.py          # -> exports/jobs.json, jobs.md, applied.json, applied.md
+
+applied.* is converted from the application-log spreadsheet (profile.application_log);
+the spreadsheet itself is only read, never modified.
 
 Only jobs still open in the pipeline are exported: status "shown" (not applied, not
 skipped, not dropped by verification), with an apply link. Highest score first.
@@ -10,8 +13,11 @@ Runs as the last step of run_daily.sh, so the files always match today's dashboa
 """
 
 import json
+import re
 from datetime import date, datetime
 from pathlib import Path
+
+import import_applied as ia
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "exports"
@@ -96,5 +102,109 @@ def main():
     print(f"Exported {len(rows)} jobs -> {OUT / 'jobs.json'}, {OUT / 'jobs.md'}")
 
 
+# ---------------------------------------------------------------- applied jobs
+
+def infer_years(month_days, today):
+    """'11.11'-style dates carry no year. Rows are logged in order, so walk back from the
+    last row (which can't be in the future): a month jump of more than 6 going backwards
+    (e.g. 1 -> 12) is a year boundary. Small reorderings (an October row logged among
+    November ones) are left alone."""
+    years, year, nxt = [None] * len(month_days), None, None
+    for i in range(len(month_days) - 1, -1, -1):
+        if month_days[i] is None:
+            continue
+        mo = month_days[i][0]
+        if year is None:
+            year = today.year if mo <= today.month else today.year - 1
+        elif mo > nxt + 6:
+            year -= 1
+        years[i], nxt = year, mo
+    return years
+
+
+def cell(row, ci, *names):
+    for n in names:
+        if n in ci and ci[n] < len(row):
+            return row[ci[n]].strip()
+    return ""
+
+
+def applied_rows(path, sheet, track, today):
+    rows = [r for r in ia.read_sheet(path, sheet) if any(c.strip() for c in r)]
+    if not rows:
+        return []
+    ci = {h.strip().lower(): i for i, h in enumerate(rows[0])}
+    rows = rows[1:]
+    raw = [cell(r, ci, "application date") for r in rows]
+    md = [(int(m.group(1)), int(m.group(2))) if (m := re.fullmatch(r"(\d{1,2})[./](\d{1,2})", v)) else None for v in raw]
+    years = infer_years(md, today)
+    out = []
+    for r, v, m, y in zip(rows, raw, md, years):
+        if m:
+            try:
+                d = date(y, *m)
+            except ValueError:
+                d = None
+        else:
+            d = ia.parse_app_date(v, today)
+        notes = cell(r, ci, "notes")
+        url = re.search(r"https?://\S+", notes)
+        oa = cell(r, ci, "oa")
+        interviews = [x for x in (cell(r, ci, "1st interview"), cell(r, ci, "2nd interview")) if x]
+        out.append({
+            "company": cell(r, ci, "company name"),
+            "title": cell(r, ci, "title"),
+            "applied_date": d.isoformat() if d else None,
+            "status": "interview" if interviews else ("oa" if oa else "applied"),
+            "interviews": len(interviews),
+            "location": cell(r, ci, "location") or None,
+            "work_mode": cell(r, ci, "onsite/remote/hybrid") or None,
+            "salary": cell(r, ci, "salary range") or None,
+            "method": cell(r, ci, "application method") or None,
+            "apply_url": url.group(0) if url else None,
+            "notes": None if url else (notes or None),
+            "track": track,
+        })
+    return out
+
+
+def export_applied(profile):
+    log = profile.get("application_log")
+    if not log:
+        return
+    path = (ROOT / Path(log["path"]).expanduser()).resolve()
+    if not path.exists():
+        print(f"no application log at {path}, skipping applied export")
+        return
+    # which sheets to export: application_log.export_sheets, else just the synced sheet
+    sheets = log.get("export_sheets") or [{"sheet": log.get("sheet", "Applied"), "track": "main"}]
+    today = date.today()
+    rows = [x for s in sheets for x in applied_rows(path, s["sheet"], s.get("track", s["sheet"]), today)]
+    rows.sort(key=lambda r: r["applied_date"] or "", reverse=True)
+    meta = {"generated_at": datetime.now().isoformat(timespec="seconds"), "source": path.name,
+            "count": len(rows),
+            "by_track": {t: sum(r["track"] == t for r in rows) for t in dict.fromkeys(r["track"] for r in rows)},
+            "by_status": {s: sum(r["status"] == s for r in rows) for s in ("applied", "oa", "interview")},
+            "notes": "Converted from the application-log spreadsheet (read-only; the spreadsheet stays the "
+                     "source of truth). Newest first. Use it to avoid re-applying."}
+    OUT.mkdir(exist_ok=True)
+    (OUT / "applied.json").write_text(json.dumps({**meta, "applications": rows}, ensure_ascii=False, indent=1),
+                                      encoding="utf-8")
+
+    def c(s):
+        return str(s or "").replace("|", "/").replace("\n", " ")
+    md = [f"# Applications · {today}", "",
+          f"{len(rows)} applications ({', '.join(f'{k}: {v}' for k, v in meta['by_track'].items())}); "
+          f"{meta['by_status']['oa']} reached OA, {meta['by_status']['interview']} reached interviews. Newest first.", "",
+          "| Date | Company | Title | Status | Track | Link |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        link = f"[link]({r['apply_url']})" if r["apply_url"] else ""
+        md.append(f"| {r['applied_date'] or '?'} | {c(r['company'])} | {c(r['title'])[:70]} | {r['status']} | "
+                  f"{r['track']} | {link} |")
+    (OUT / "applied.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    print(f"Exported {len(rows)} applications -> {OUT / 'applied.json'}, {OUT / 'applied.md'}")
+
+
 if __name__ == "__main__":
     main()
+    export_applied(json.loads((ROOT / "profile.json").read_text(encoding="utf-8")))
