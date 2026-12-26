@@ -14,6 +14,7 @@ Runs as the last step of run_daily.sh, so the files always match today's dashboa
 
 import json
 import re
+import shutil
 from datetime import date, datetime
 from pathlib import Path
 
@@ -221,6 +222,30 @@ def export_applied(profile):
     print(f"Exported {len(rows)} applications -> {OUT / 'applied.json'}, {OUT / 'applied.md'}")
 
 
+def copy_to_cloud(profile):
+    """Mirror the exports into a cloud-synced folder (e.g. Google Drive for desktop's
+    'My Drive'), overwriting yesterday's copies so the folder only ever holds the latest."""
+    dest = profile.get("export", {}).get("copy_to")
+    if not dest:
+        return
+    dest = Path(dest).expanduser()
+    if not dest.parent.exists():   # cloud drive not mounted / app not running
+        print(f"cloud folder {dest.parent} not found (is the sync app running?); skipped the copy")
+        return
+    dest.mkdir(exist_ok=True)
+    copied = []
+    # copy_files lets another tool own some of the files in that folder (e.g. an agent
+    # that keeps applied.json up to date itself) without the daily copy overwriting them
+    names = profile["export"].get("copy_files") or ["jobs.json", "jobs.md", "applied.json", "applied.md"]
+    for name in names:
+        if (OUT / name).exists():
+            shutil.copy2(OUT / name, dest / name)
+            copied.append(name)
+    print(f"Copied {len(copied)} files -> {dest}")
+
+
 if __name__ == "__main__":
+    profile = json.loads((ROOT / "profile.json").read_text(encoding="utf-8"))
     main()
-    export_applied(json.loads((ROOT / "profile.json").read_text(encoding="utf-8")))
+    export_applied(profile)
+    copy_to_cloud(profile)

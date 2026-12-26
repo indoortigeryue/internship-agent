@@ -29,6 +29,9 @@ _LOG = (json.loads(_P.read_text(encoding="utf-8")) if _P.exists() else {}).get(
     "application_log", {"path": "applications.xlsx", "sheet": "Applied"})
 XLSX = (ROOT / Path(_LOG["path"]).expanduser()).resolve()
 SHEET = _LOG.get("sheet", "Applied")
+# Optional extra application logs in JSON, e.g. one an auto-apply agent keeps in a synced
+# cloud folder: {"applications": [{"company", "title", "applied_date"}, ...]} or a bare list.
+JSON_SOURCES = [Path(p).expanduser() for p in _LOG.get("json_sources", [])]
 SEEN = ROOT / "data" / "seen.json"
 JOBS = ROOT / "data" / "jobs.json"
 
@@ -160,7 +163,47 @@ def parse_app_date(raw, today):
         return None
 
 
+def _first(rec, *keys):
+    for k in keys:
+        v = rec.get(k)
+        if v not in (None, ""):
+            return str(v).strip()
+    return ""
+
+
+def read_json_applications(today):
+    """Applications from the JSON logs. Field names vary by tool, so the usual spellings are accepted."""
+    out = []
+    for path in JSON_SOURCES:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print(f"couldn't read {path} ({type(e).__name__}), skipping it")
+            continue
+        recs = data.get("applications", data.get("jobs", [])) if isinstance(data, dict) else data
+        n = 0
+        for rec in recs if isinstance(recs, list) else []:
+            if not isinstance(rec, dict):
+                continue
+            comp = _first(rec, "company", "company_name", "Company Name", "Company", "employer")
+            title = _first(rec, "title", "role", "position", "job_title", "Title")
+            raw = _first(rec, "applied_date", "application_date", "date", "applied_at", "appliedAt", "Application Date")
+            try:
+                d = date.fromisoformat(raw[:10])
+            except ValueError:
+                d = parse_app_date(raw, today)
+            if comp and title and d:
+                out.append({"company": comp, "role": title, "date": d})
+                n += 1
+        print(f"{path.name}: {n} applications")
+    return out
+
+
 def read_applications(today):
+    return read_sheet_applications(today) + read_json_applications(today)
+
+
+def read_sheet_applications(today):
     if not XLSX.exists():
         print(f"no application log at {XLSX}, skipping")
         return []

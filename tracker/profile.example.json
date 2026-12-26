@@ -521,6 +521,13 @@
     "path": "applications.xlsx",
     "sheet": "Applied",
     "_note": "optional .xlsx with columns Company Name / Title / Application Date; jobs you applied to get marked automatically. Path: absolute, ~/..., or relative to tracker/.",
-    "_export_note": "export_sheets (optional): [{\"sheet\": \"...\", \"track\": \"...\"}] to convert several sheets into exports/applied.json; default is just `sheet`."
+    "_export_note": "export_sheets (optional): [{\"sheet\": \"...\", \"track\": \"...\"}] to convert several sheets into exports/applied.json; default is just `sheet`.",
+    "json_sources": [],
+    "_json_note": "json_sources (optional): JSON application logs to read too, e.g. one an auto-apply agent writes to a synced folder. Accepts {\"applications\": [...]} or a list of objects with company / title / applied_date (common spellings accepted)."
+  },
+  "export": {
+    "copy_to": "",
+    "_note": "optional: a cloud-synced folder (e.g. ~/Library/CloudStorage/GoogleDrive-<you>/My Drive/Internship Agent). After each run the four export files are copied there, replacing the previous day's. copy_files (optional) limits which of them are copied, e.g. [\"jobs.json\", \"jobs.md\"].",
+    "copy_files": []
   }
 }
