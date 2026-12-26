@@ -129,6 +129,10 @@ def cell(row, ci, *names):
     return ""
 
 
+KNOWN = {"company name", "title", "application date", "location", "onsite/remote/hybrid", "salary range",
+         "application method", "notes", "jd", "oa", "oa date", "1st interview", "2nd interview"}
+
+
 def applied_rows(path, sheet, track, today):
     rows = [r for r in ia.read_sheet(path, sheet) if any(c.strip() for c in r)]
     if not rows:
@@ -162,7 +166,15 @@ def applied_rows(path, sheet, track, today):
             "salary": cell(r, ci, "salary range") or None,
             "method": cell(r, ci, "application method") or None,
             "apply_url": url.group(0) if url else None,
-            "notes": None if url else (notes or None),
+            "notes": notes or None,
+            # OA / interview columns verbatim (dates, interviewers, how it went)
+            "oa": oa or None,
+            "oa_date": cell(r, ci, "oa date") or None,
+            "interview_1": cell(r, ci, "1st interview") or None,
+            "interview_2": cell(r, ci, "2nd interview") or None,
+            # any other column in the sheet, so nothing logged there is lost
+            "extra": {h: r[i].strip() for h, i in ci.items()
+                      if h not in KNOWN and h and i < len(r) and r[i].strip()} or None,
             "track": track,
             # full JD as pasted into the log: postings get taken down, and an interview
             # invite can come months later
